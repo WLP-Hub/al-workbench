@@ -1,11 +1,119 @@
 export type NavTab =
+  | 'dashboard'
   | 'chat'
+  | 'team'
   | 'workspace'
   | 'prompts'
   | 'knowledge'
   | 'workflow'
   | 'logs'
   | 'settings';
+
+export type ThemeMode = 'dark' | 'light' | 'system';
+export type AccentColor = 'blue' | 'violet' | 'emerald' | 'amber';
+
+export interface UserPreferences {
+  theme: ThemeMode;
+  accent: AccentColor;
+  font_size: 'sm' | 'md' | 'lg';
+  default_home: 'dashboard' | 'chat' | 'team';
+  sidebar_compact: boolean;
+  auto_title: boolean;
+  show_timestamps: boolean;
+  default_system_prompt: string;
+  max_context_messages: number;
+  rag_top_k: number;
+  rag_score_threshold: number;
+  send_on_enter: boolean;
+  sound_notify: boolean;
+}
+
+export interface AgentProfile {
+  id: string;
+  name: string;
+  role_title: string;
+  description: string;
+  avatar_color: string;
+  system_prompt: string;
+  model_config_id: string;
+  kb_id: string;
+  is_supervisor: boolean;
+  is_builtin: boolean;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TeamRunSummary {
+  id: string;
+  goal: string;
+  supervisor_id: string;
+  status: 'running' | 'completed' | 'failed';
+  total_duration_ms: number;
+  created_at: string;
+  completed_at: string;
+}
+
+export interface TeamPlanItem {
+  index: number;
+  title: string;
+  agent_id: string;
+  agent_name: string;
+  role_title: string;
+  avatar_color: string;
+  instruction: string;
+  status: 'pending' | 'running' | 'done';
+}
+
+export interface TeamStepRecord {
+  index: number;
+  title: string;
+  agent_id: string;
+  agent_name: string;
+  role_title: string;
+  avatar_color: string;
+  model_name: string;
+  instruction: string;
+  output: string;
+  citations: Citation[];
+  duration_ms: number;
+  status: 'running' | 'done';
+}
+
+export interface NoteTodoItem {
+  id: string;
+  kind: 'todo' | 'note';
+  title: string;
+  content: string;
+  priority: 'low' | 'medium' | 'high';
+  is_done: boolean;
+  is_pinned: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DashboardSummary {
+  counts: {
+    models: number;
+    conversations: number;
+    messages: number;
+    knowledge_bases: number;
+    documents: number;
+    prompts: number;
+    workflows: number;
+    agents: number;
+    team_runs: number;
+    todos_open: number;
+  };
+  recent_conversations: { id: string; title: string; updated_at: string }[];
+  recent_team_runs: {
+    id: string;
+    goal: string;
+    status: string;
+    total_duration_ms: number;
+    created_at: string;
+  }[];
+}
 
 export interface AuthUser {
   id: string;

@@ -10,11 +10,52 @@ import type {
   NavTab,
   PromptTemplate,
   ToastItem,
+  UserPreferences,
 } from '../types';
+
+export const DEFAULT_PREFS: UserPreferences = {
+  theme: 'dark',
+  accent: 'blue',
+  font_size: 'md',
+  default_home: 'dashboard',
+  sidebar_compact: false,
+  auto_title: true,
+  show_timestamps: true,
+  default_system_prompt: '你是我的个人 AI 工作台智能助手，回答清晰、结构化、务实且可直接落地。',
+  max_context_messages: 20,
+  rag_top_k: 4,
+  rag_score_threshold: 0.05,
+  send_on_enter: true,
+  sound_notify: false,
+};
+
+export function applyPreferencesToDOM(prefs: UserPreferences) {
+  if (typeof document === 'undefined') return;
+  const html = document.documentElement;
+  let effectiveTheme: 'dark' | 'light' = 'dark';
+  if (prefs.theme === 'light') {
+    effectiveTheme = 'light';
+  } else if (prefs.theme === 'system') {
+    effectiveTheme = window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  }
+  html.setAttribute('data-theme', effectiveTheme);
+  html.setAttribute('data-accent', prefs.accent || 'blue');
+  html.setAttribute('data-font-size', prefs.font_size || 'md');
+}
 
 interface AppState {
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
+
+  // Cross-view handoff (e.g. from Todo -> Multi-Agent Team)
+  pendingTeamGoal: string;
+  setPendingTeamGoal: (goal: string) => void;
+
+  // Preferences & Theme
+  preferences: UserPreferences;
+  fetchPreferences: () => Promise<void>;
+  updatePreferences: (patch: Partial<UserPreferences>) => Promise<void>;
+  toggleThemeQuick: () => Promise<void>;
 
   // Auth
   authChecked: boolean;
@@ -57,8 +98,55 @@ interface AppState {
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
-  activeTab: 'chat',
+  activeTab: 'dashboard',
   setActiveTab: (tab) => set({ activeTab: tab }),
+
+  pendingTeamGoal: '',
+  setPendingTeamGoal: (goal) => set({ pendingTeamGoal: goal }),
+
+  preferences: DEFAULT_PREFS,
+  fetchPreferences: async () => {
+    try {
+      const prefs = await apiFetch<UserPreferences>('/api/settings/preferences');
+      const merged = { ...DEFAULT_PREFS, ...prefs };
+      set({ preferences: merged });
+      applyPreferencesToDOM(merged);
+      try {
+        localStorage.setItem('al_theme_cache', JSON.stringify({ theme: merged.theme, accent: merged.accent, font_size: merged.font_size }));
+      } catch {
+        // ignore
+      }
+    } catch {
+      // keep defaults
+    }
+  },
+  updatePreferences: async (patch) => {
+    const optimistic = { ...get().preferences, ...patch };
+    set({ preferences: optimistic });
+    applyPreferencesToDOM(optimistic);
+    try {
+      const saved = await apiFetch<UserPreferences>('/api/settings/preferences', {
+        method: 'PUT',
+        body: JSON.stringify({ values: patch }),
+      });
+      const merged = { ...DEFAULT_PREFS, ...saved };
+      set({ preferences: merged });
+      applyPreferencesToDOM(merged);
+      try {
+        localStorage.setItem('al_theme_cache', JSON.stringify({ theme: merged.theme, accent: merged.accent, font_size: merged.font_size }));
+      } catch {
+        // ignore
+      }
+    } catch (err) {
+      get().pushToast('error', `保存设置失败: ${(err as Error).message}`);
+    }
+  },
+  toggleThemeQuick: async () => {
+    const current = get().preferences.theme;
+    const next = current === 'light' ? 'dark' : 'light';
+    await get().updatePreferences({ theme: next });
+    get().pushToast('info', next === 'light' ? '已切换至浅色主题' : '已切换至深色主题');
+  },
 
   authChecked: false,
   authEnabled: true,
@@ -87,6 +175,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     setStoredToken(token);
     set({ currentUser: user, needsSetup: false, authChecked: true });
     await Promise.allSettled([
+      get().fetchPreferences(),
       get().fetchModels(),
       get().fetchConversations(),
       get().fetchPrompts(),
@@ -135,12 +224,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   createConversation: async (opts) => {
     const defaultModel = get().models.find((m) => m.is_default) ?? get().models[0];
+    const defaultSys = get().preferences.default_system_prompt;
     const res = await apiFetch<{ id: string }>('/api/chat/conversations', {
       method: 'POST',
       body: JSON.stringify({
         title: opts?.title ?? '新对话',
         model_config_id: opts?.model_config_id ?? defaultModel?.id ?? '',
-        system_prompt: opts?.system_prompt ?? '',
+        system_prompt: opts?.system_prompt ?? defaultSys ?? '',
         kb_id: opts?.kb_id ?? '',
       }),
     });

@@ -157,6 +157,58 @@ CREATE TABLE IF NOT EXISTS system_logs (
     created_at TEXT NOT NULL
 );
 
+-- 个人工作台偏好设置
+CREATE TABLE IF NOT EXISTS user_preferences (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- 多 Agent 角色档案（总指挥 + 专家团队）
+CREATE TABLE IF NOT EXISTS agent_profiles (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    role_title TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    avatar_color TEXT DEFAULT 'blue',
+    system_prompt TEXT NOT NULL,
+    model_config_id TEXT DEFAULT '',
+    kb_id TEXT DEFAULT '',
+    is_supervisor INTEGER NOT NULL DEFAULT 0,
+    is_builtin INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- 多 Agent 协作任务记录
+CREATE TABLE IF NOT EXISTS team_runs (
+    id TEXT PRIMARY KEY,
+    goal TEXT NOT NULL,
+    supervisor_id TEXT DEFAULT '',
+    selected_agent_ids TEXT DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'running', -- 'running' | 'completed' | 'failed'
+    plan_json TEXT DEFAULT '[]',
+    steps_json TEXT DEFAULT '[]',
+    final_summary TEXT DEFAULT '',
+    total_duration_ms INTEGER DEFAULT 0,
+    created_at TEXT NOT NULL,
+    completed_at TEXT DEFAULT ''
+);
+
+-- 个人待办与灵感便签
+CREATE TABLE IF NOT EXISTS notes_todos (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL DEFAULT 'todo',       -- 'todo' | 'note'
+    title TEXT NOT NULL,
+    content TEXT DEFAULT '',
+    priority TEXT NOT NULL DEFAULT 'medium', -- 'low' | 'medium' | 'high'
+    is_done INTEGER NOT NULL DEFAULT 0,
+    is_pinned INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 -- 索引优化
 CREATE INDEX IF NOT EXISTS idx_messages_conv_created ON messages(conversation_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at DESC);
@@ -169,6 +221,8 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC)
 CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 CREATE INDEX IF NOT EXISTS idx_system_logs_created ON system_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_system_logs_level ON system_logs(level);
+CREATE INDEX IF NOT EXISTS idx_team_runs_created ON team_runs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notes_todos_updated ON notes_todos(is_pinned DESC, updated_at DESC);
 """
 
 
