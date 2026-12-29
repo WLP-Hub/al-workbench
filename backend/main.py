@@ -7,7 +7,21 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import agent, artifacts, auth, chat, logs, models, prompts, rag, workflows, workspace
+from app.api import (
+    agent,
+    artifacts,
+    auth,
+    chat,
+    logs,
+    models,
+    notes,
+    prompts,
+    rag,
+    settings_api,
+    team,
+    workflows,
+    workspace,
+)
 from app.core.bootstrap import seed_from_env
 from app.core.config import settings
 from app.core.database import init_db
@@ -23,6 +37,7 @@ async def lifespan(app: FastAPI):
     setup_logging()
     await init_db()
     await seed_from_env()
+    await team.seed_default_agents()
     logger.info("%s v%s 启动完成 (auth_enabled=%s)", settings.APP_NAME, settings.APP_VERSION, settings.AUTH_ENABLED)
     yield
     logger.info("%s 正在关闭...", settings.APP_NAME)
@@ -59,6 +74,9 @@ app.include_router(workflows.router, dependencies=_auth_deps)
 app.include_router(artifacts.router, dependencies=_auth_deps)
 app.include_router(workspace.router, dependencies=_auth_deps)
 app.include_router(agent.router, dependencies=_auth_deps)
+app.include_router(team.router, dependencies=_auth_deps)
+app.include_router(notes.router, dependencies=_auth_deps)
+app.include_router(settings_api.router, dependencies=_auth_deps)
 app.include_router(logs.router)  # 内部已使用 require_admin
 
 

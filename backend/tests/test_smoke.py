@@ -133,6 +133,45 @@ def run_smoke_tests():
         csv_resp = client.get("/api/logs/export/audit", headers=headers)
         assert csv_resp.status_code == 200 and "text/csv" in csv_resp.headers["content-type"]
 
+        # Settings preferences, dashboard summary, backup export
+        prefs = client.get("/api/settings/preferences", headers=headers).json()
+        assert prefs["theme"] == "dark"
+        updated_prefs = client.put(
+            "/api/settings/preferences",
+            headers=headers,
+            json={"values": {"theme": "light", "accent": "violet", "rag_top_k": 6}},
+        ).json()
+        assert updated_prefs["theme"] == "light" and updated_prefs["rag_top_k"] == 6
+        dash = client.get("/api/settings/dashboard", headers=headers).json()
+        assert "counts" in dash and dash["counts"]["agents"] >= 6
+        backup = client.get("/api/settings/export", headers=headers).json()
+        assert "preferences" in backup and "agent_profiles" in backup
+
+        # Notes & Todos CRUD
+        note = client.post(
+            "/api/notes",
+            headers=headers,
+            json={"kind": "todo", "title": "测试待办任务", "priority": "high"},
+        ).json()
+        assert client.put(f"/api/notes/{note['id']}", headers=headers, json={"is_done": True}).status_code == 200
+        assert len(client.get("/api/notes?kind=todo", headers=headers).json()) == 1
+        assert client.delete(f"/api/notes/{note['id']}", headers=headers).status_code == 200
+
+        # Multi-agent team profiles CRUD
+        agents = client.get("/api/team/agents", headers=headers).json()
+        assert len(agents) >= 6 and any(a["is_supervisor"] for a in agents)
+        custom = client.post(
+            "/api/team/agents",
+            headers=headers,
+            json={
+                "name": "SQL 专家",
+                "role_title": "数据库调优",
+                "system_prompt": "精通 SQLite 与索引优化。",
+            },
+        ).json()
+        assert client.delete(f"/api/team/agents/{custom['id']}", headers=headers).status_code == 200
+        assert client.get("/api/team/runs", headers=headers).status_code == 200
+
     try:
         _TMP_DIR.cleanup()
     except PermissionError:
