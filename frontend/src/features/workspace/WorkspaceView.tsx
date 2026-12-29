@@ -430,15 +430,14 @@ export const WorkspaceView: React.FC = () => {
               </div>
             ) : (
               <>
-                {/* Line numbers gutter */}
-                <div
-                  ref={lineRef}
-                  className="w-12 py-3 pr-2 text-right font-mono text-xs leading-6 text-slate-600 bg-slate-950/60 border-r border-white/[0.05] select-none overflow-hidden shrink-0"
+                {/* Line numbers gutter (single text node for large-file perf) */}
+                <pre
+                  ref={lineRef as unknown as React.RefObject<HTMLPreElement>}
+                  aria-hidden="true"
+                  className="w-12 py-3 pr-2 m-0 text-right font-mono text-xs leading-6 text-slate-600 bg-slate-950/60 border-r border-white/[0.05] select-none overflow-hidden shrink-0"
                 >
-                  {Array.from({ length: lineCount }, (_, i) => (
-                    <div key={i + 1}>{i + 1}</div>
-                  ))}
-                </div>
+                  {Array.from({ length: lineCount }, (_, i) => i + 1).join('\n')}
+                </pre>
                 <textarea
                   ref={editorRef}
                   value={activeTab.content}

@@ -1,16 +1,13 @@
 import asyncio
-import json
 import os
 from pathlib import Path
 from typing import List, Optional
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from app.core.config import settings
-from app.core.database import get_db
-from app.providers import create_provider
-from app.providers.base import ChatMessage, ModelRuntimeConfig
+from app.core.logging_system import record_audit_log
+from app.core.security import CurrentUser, get_client_ip, get_current_user
 
 router = APIRouter(prefix="/api/workspace", tags=["workspace"])
 
@@ -48,7 +45,27 @@ class ExecRequest(BaseModel):
 
 
 def _default_root() -> Path:
-    return settings.BASE_DIR.parent
+    allowed = settings.get_allowed_workspace_roots()
+    for root in allowed:
+        if root.exists() and root.is_dir():
+            return root
+    return settings.DATA_DIR.resolve()
+
+
+def _ensure_allowed_path(raw_path: str) -> Path:
+    target = Path(raw_path).resolve()
+    allowed_roots = settings.get_allowed_workspace_roots()
+    for root in allowed_roots:
+        try:
+            target.relative_to(root)
+            return target
+        except ValueError:
+            continue
+    allowed_str = ", ".join(str(r) for r in allowed_roots)
+    raise HTTPException(
+        status_code=403,
+        detail=f"安全限制：路径 {target} 不在允许的工作区根目录内 ({allowed_str})",
+    )
 
 
 def _build_tree(directory: Path, depth: int = 0, max_depth: int = 4) -> List[dict]:
@@ -90,19 +107,20 @@ def _build_tree(directory: Path, depth: int = 0, max_depth: int = 4) -> List[dic
 
 @router.get("/tree")
 async def get_workspace_tree(root: Optional[str] = None):
-    target = Path(root).resolve() if root else _default_root().resolve()
+    target = _ensure_allowed_path(root) if root else _default_root().resolve()
     if not target.exists() or not target.is_dir():
         raise HTTPException(status_code=400, detail=f"目录不存在: {target}")
     return {
         "root": str(target),
         "name": target.name or str(target),
+        "exec_enabled": settings.WORKSPACE_ENABLE_EXEC,
         "tree": _build_tree(target),
     }
 
 
 @router.get("/file")
 async def read_workspace_file(path: str):
-    target = Path(path).resolve()
+    target = _ensure_allowed_path(path)
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
     size = target.stat().st_size
@@ -121,16 +139,34 @@ async def read_workspace_file(path: str):
 
 
 @router.post("/file")
-async def save_workspace_file(payload: FileSaveRequest):
-    target = Path(payload.path).resolve()
+async def save_workspace_file(
+    payload: FileSaveRequest,
+    request: Request,
+    user: CurrentUser = Depends(get_current_user),
+):
+    target = _ensure_allowed_path(payload.path)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(payload.content, encoding="utf-8")
-    return {"path": str(target), "status": "saved", "size": len(payload.content.encode("utf-8"))}
+    size = len(payload.content.encode("utf-8"))
+    await record_audit_log(
+        action="workspace.file_save",
+        resource_type="file",
+        resource_id=str(target),
+        summary=f"保存文件: {target.name} ({size} B)",
+        user_id=user.id,
+        username=user.username,
+        ip=get_client_ip(request),
+    )
+    return {"path": str(target), "status": "saved", "size": size}
 
 
 @router.post("/create")
-async def create_workspace_entry(payload: FileCreateRequest):
-    target = Path(payload.path).resolve()
+async def create_workspace_entry(
+    payload: FileCreateRequest,
+    request: Request,
+    user: CurrentUser = Depends(get_current_user),
+):
+    target = _ensure_allowed_path(payload.path)
     if target.exists():
         raise HTTPException(status_code=400, detail="目标路径已存在")
     if payload.is_dir:
@@ -138,12 +174,28 @@ async def create_workspace_entry(payload: FileCreateRequest):
     else:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(payload.content, encoding="utf-8")
+    await record_audit_log(
+        action="workspace.entry_create",
+        resource_type="dir" if payload.is_dir else "file",
+        resource_id=str(target),
+        summary=f"创建{'目录' if payload.is_dir else '文件'}: {target.name}",
+        user_id=user.id,
+        username=user.username,
+        ip=get_client_ip(request),
+    )
     return {"path": str(target), "status": "created"}
 
 
 @router.post("/exec")
-async def execute_workspace_command(payload: ExecRequest):
-    cwd_path = Path(payload.cwd).resolve()
+async def execute_workspace_command(
+    payload: ExecRequest,
+    request: Request,
+    user: CurrentUser = Depends(get_current_user),
+):
+    if not settings.WORKSPACE_ENABLE_EXEC:
+        raise HTTPException(status_code=403, detail="当前部署已禁用在线命令执行 (AL_WORKSPACE_ENABLE_EXEC=false)")
+
+    cwd_path = _ensure_allowed_path(payload.cwd)
     if not cwd_path.exists() or not cwd_path.is_dir():
         raise HTTPException(status_code=400, detail="工作目录不存在")
 
@@ -160,77 +212,27 @@ async def execute_workspace_command(payload: ExecRequest):
     )
     try:
         stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+        exit_code = proc.returncode
+        stdout = stdout_b.decode("utf-8", errors="replace")
+        stderr = stderr_b.decode("utf-8", errors="replace")
     except asyncio.TimeoutError:
         proc.kill()
-        return {
-            "exit_code": -1,
-            "stdout": "",
-            "stderr": "命令执行超时（超过 30 秒已终止）",
-        }
+        exit_code = -1
+        stdout = ""
+        stderr = "命令执行超时（超过 30 秒已终止）"
 
+    await record_audit_log(
+        action="workspace.exec",
+        resource_type="command",
+        summary=f"执行命令: {cmd_str[:120]}",
+        detail={"cwd": str(cwd_path), "exit_code": exit_code},
+        user_id=user.id,
+        username=user.username,
+        ip=get_client_ip(request),
+        status="success" if exit_code == 0 else "failed",
+    )
     return {
-        "exit_code": proc.returncode,
-        "stdout": stdout_b.decode("utf-8", errors="replace"),
-        "stderr": stderr_b.decode("utf-8", errors="replace"),
+        "exit_code": exit_code,
+        "stdout": stdout,
+        "stderr": stderr,
     }
-
-
-class WorkspaceAssistRequest(BaseModel):
-    instruction: str
-    file_path: str = ""
-    file_content: str = ""
-    model_config_id: Optional[str] = None
-
-
-@router.post("/assist")
-async def workspace_ai_assist(payload: WorkspaceAssistRequest):
-    async with get_db() as db:
-        if payload.model_config_id:
-            cursor = await db.execute(
-                "SELECT * FROM model_configs WHERE id = ?", (payload.model_config_id,)
-            )
-        else:
-            cursor = await db.execute(
-                "SELECT * FROM model_configs ORDER BY is_default DESC, created_at DESC LIMIT 1"
-            )
-        model_row = await cursor.fetchone()
-
-    if not model_row:
-        raise HTTPException(status_code=400, detail="请先在「模型设置」中配置至少一个大模型")
-
-    system_prompt = (
-        "你是 AL 工作台的高级软件工程 AI 助手。"
-        "当用户要求修改或重构当前文件时，请先简明说明改动点，然后给出完整且可直接替换的文件代码块（使用标准 Markdown 代码块包裹）。"
-    )
-    user_prompt = payload.instruction.strip()
-    if payload.file_path:
-        user_prompt = (
-            f"当前打开文件: `{payload.file_path}`\n\n"
-            f"文件内容:\n```\n{payload.file_content}\n```\n\n"
-            f"用户指令: {user_prompt}"
-        )
-
-    provider = create_provider(
-        ModelRuntimeConfig(
-            provider=model_row["provider"],
-            model_id=model_row["model_id"],
-            base_url=model_row["base_url"],
-            api_key=model_row["api_key"],
-            temperature=model_row["temperature"],
-            max_tokens=model_row["max_tokens"],
-        )
-    )
-
-    async def event_stream():
-        try:
-            async for chunk in provider.stream_chat(
-                [ChatMessage(role="user", content=user_prompt)],
-                system_prompt=system_prompt,
-            ):
-                yield f"data: {json.dumps({'type': 'delta', 'content': chunk}, ensure_ascii=False)}\n\n"
-            yield f"data: {json.dumps({'type': 'done'}, ensure_ascii=False)}\n\n"
-        except Exception as exc:
-            yield f"data: {json.dumps({'type': 'error', 'message': str(exc)}, ensure_ascii=False)}\n\n"
-
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
-

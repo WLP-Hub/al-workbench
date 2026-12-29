@@ -6,6 +6,17 @@ from app.core.config import settings
 
 
 SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    display_name TEXT DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'user',   -- 'admin' | 'user'
+    is_active INTEGER NOT NULL DEFAULT 1,
+    last_login_at TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS model_configs (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -21,6 +32,7 @@ CREATE TABLE IF NOT EXISTS model_configs (
 
 CREATE TABLE IF NOT EXISTS conversations (
     id TEXT PRIMARY KEY,
+    user_id TEXT DEFAULT '',
     title TEXT NOT NULL,
     model_config_id TEXT DEFAULT '',
     system_prompt TEXT DEFAULT '',
@@ -102,13 +114,85 @@ CREATE TABLE IF NOT EXISTS artifacts (
     version INTEGER DEFAULT 1,
     created_at TEXT NOT NULL
 );
+
+-- 用户访问日志
+CREATE TABLE IF NOT EXISTS access_logs (
+    id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL,
+    user_id TEXT DEFAULT '',
+    username TEXT DEFAULT '',
+    method TEXT NOT NULL,
+    path TEXT NOT NULL,
+    query TEXT DEFAULT '',
+    status_code INTEGER NOT NULL,
+    duration_ms REAL NOT NULL,
+    ip TEXT DEFAULT '',
+    user_agent TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+-- 用户操作日志（审计日志）
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT DEFAULT '',
+    username TEXT DEFAULT '',
+    action TEXT NOT NULL,
+    resource_type TEXT NOT NULL,
+    resource_id TEXT DEFAULT '',
+    summary TEXT NOT NULL,
+    detail TEXT DEFAULT '{}',
+    ip TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'success', -- 'success' | 'failed'
+    created_at TEXT NOT NULL
+);
+
+-- 系统运行日志
+CREATE TABLE IF NOT EXISTS system_logs (
+    id TEXT PRIMARY KEY,
+    level TEXT NOT NULL,
+    logger_name TEXT NOT NULL,
+    message TEXT NOT NULL,
+    module TEXT DEFAULT '',
+    extra TEXT DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+-- 索引优化
+CREATE INDEX IF NOT EXISTS idx_messages_conv_created ON messages(conversation_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_kb_documents_kb ON kb_documents(kb_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_kb_chunks_kb_doc ON kb_chunks(kb_id, doc_id);
+CREATE INDEX IF NOT EXISTS idx_artifacts_conv ON artifacts(conversation_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_access_logs_created ON access_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_access_logs_status ON access_logs(status_code);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
+CREATE INDEX IF NOT EXISTS idx_system_logs_created ON system_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_system_logs_level ON system_logs(level);
 """
 
 
+async def _ensure_column(db: aiosqlite.Connection, table: str, column: str, definition: str) -> None:
+    cursor = await db.execute(f"PRAGMA table_info({table})")
+    rows = await cursor.fetchall()
+    existing = {row[1] for row in rows}
+    if column not in existing:
+        await db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
 async def init_db() -> None:
+    settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    settings.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    settings.LOGS_DIR.mkdir(parents=True, exist_ok=True)
+
     async with aiosqlite.connect(settings.DB_PATH) as db:
+        await db.execute("PRAGMA journal_mode = WAL;")
+        await db.execute("PRAGMA synchronous = NORMAL;")
+        await db.execute("PRAGMA busy_timeout = 5000;")
         await db.execute("PRAGMA foreign_keys = ON;")
         await db.executescript(SCHEMA_SQL)
+        # 兼容旧库平滑迁移
+        await _ensure_column(db, "conversations", "user_id", "TEXT DEFAULT ''")
         await db.commit()
 
 
@@ -116,6 +200,7 @@ async def init_db() -> None:
 async def get_db() -> AsyncGenerator[aiosqlite.Connection, None]:
     db = await aiosqlite.connect(settings.DB_PATH)
     db.row_factory = aiosqlite.Row
+    await db.execute("PRAGMA busy_timeout = 5000;")
     await db.execute("PRAGMA foreign_keys = ON;")
     try:
         yield db

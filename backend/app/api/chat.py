@@ -1,16 +1,21 @@
+import asyncio
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from app.api.rag import search_kb_chunks
 from app.core.database import get_db
+from app.core.logging_system import record_audit_log
+from app.core.security import CurrentUser, get_client_ip, get_current_user
 from app.providers import create_provider
 from app.providers.base import ChatMessage, ModelRuntimeConfig
 
+logger = logging.getLogger("al.chat")
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
 
@@ -47,18 +52,22 @@ async def list_conversations():
 
 
 @router.post("/conversations")
-async def create_conversation(payload: ConversationCreate):
+async def create_conversation(
+    payload: ConversationCreate,
+    user: CurrentUser = Depends(get_current_user),
+):
     conv_id = str(uuid.uuid4())
     now = datetime.now(timezone.utc).isoformat()
     async with get_db() as db:
         await db.execute(
             """
             INSERT INTO conversations
-            (id, title, model_config_id, system_prompt, kb_id, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            (id, user_id, title, model_config_id, system_prompt, kb_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 conv_id,
+                user.id,
                 payload.title,
                 payload.model_config_id,
                 payload.system_prompt,
@@ -73,12 +82,13 @@ async def create_conversation(payload: ConversationCreate):
 
 @router.put("/conversations/{conv_id}")
 async def update_conversation(conv_id: str, payload: ConversationUpdate):
+    allowed_fields = {"title", "model_config_id", "system_prompt", "kb_id"}
     async with get_db() as db:
         cursor = await db.execute("SELECT id FROM conversations WHERE id = ?", (conv_id,))
         if not await cursor.fetchone():
             raise HTTPException(status_code=404, detail="Conversation not found")
 
-        updates = payload.model_dump(exclude_unset=True)
+        updates = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if k in allowed_fields}
         updates["updated_at"] = datetime.now(timezone.utc).isoformat()
         set_clause = ", ".join(f"{k} = ?" for k in updates.keys())
         values = list(updates.values()) + [conv_id]
@@ -88,10 +98,23 @@ async def update_conversation(conv_id: str, payload: ConversationUpdate):
 
 
 @router.delete("/conversations/{conv_id}")
-async def delete_conversation(conv_id: str):
+async def delete_conversation(
+    conv_id: str,
+    request: Request,
+    user: CurrentUser = Depends(get_current_user),
+):
     async with get_db() as db:
         await db.execute("DELETE FROM conversations WHERE id = ?", (conv_id,))
         await db.commit()
+    await record_audit_log(
+        action="chat.conversation_delete",
+        resource_type="conversation",
+        resource_id=conv_id,
+        summary=f"删除对话: {conv_id}",
+        user_id=user.id,
+        username=user.username,
+        ip=get_client_ip(request),
+    )
     return {"id": conv_id, "status": "deleted"}
 
 
@@ -134,9 +157,8 @@ async def stream_chat(payload: ChatStreamRequest):
             model_row = await m_cursor.fetchone()
 
         if not model_row:
-            raise HTTPException(status_code=400, detail="请先在设置中配置至少一个大模型")
+            raise HTTPException(status_code=400, detail="请先在「模型设置」中配置至少一个大模型")
 
-        # Save user message
         now = datetime.now(timezone.utc).isoformat()
         user_msg_id = str(uuid.uuid4())
         await db.execute(
@@ -147,7 +169,6 @@ async def stream_chat(payload: ChatStreamRequest):
             (user_msg_id, payload.conversation_id, payload.content, now),
         )
 
-        # Auto-update title if still default
         if conv["title"] == "新对话" and payload.content.strip():
             new_title = payload.content.strip()[:28]
             await db.execute(
@@ -161,14 +182,12 @@ async def stream_chat(payload: ChatStreamRequest):
             )
         await db.commit()
 
-        # Fetch history
         h_cursor = await db.execute(
             "SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY created_at ASC",
             (payload.conversation_id,),
         )
         history_rows = await h_cursor.fetchall()
 
-    # RAG retrieval if kb_id is attached
     kb_id = payload.kb_id if payload.kb_id is not None else conv["kb_id"]
     citations = []
     rag_context = ""
@@ -200,6 +219,26 @@ async def stream_chat(payload: ChatStreamRequest):
     provider = create_provider(runtime_cfg)
     chat_messages = [ChatMessage(role=r["role"], content=r["content"]) for r in history_rows]
 
+    async def save_assistant_reply(text: str) -> str:
+        assistant_id = str(uuid.uuid4())
+        done_at = datetime.now(timezone.utc).isoformat()
+        async with get_db() as db:
+            await db.execute(
+                """
+                INSERT INTO messages (id, conversation_id, role, content, citations, created_at)
+                VALUES (?, ?, 'assistant', ?, ?, ?)
+                """,
+                (
+                    assistant_id,
+                    payload.conversation_id,
+                    text,
+                    json.dumps(citations, ensure_ascii=False),
+                    done_at,
+                ),
+            )
+            await db.commit()
+        return assistant_id
+
     async def event_generator():
         full_reply = []
         if citations:
@@ -210,27 +249,15 @@ async def stream_chat(payload: ChatStreamRequest):
                 full_reply.append(chunk)
                 yield f"data: {json.dumps({'type': 'delta', 'content': chunk}, ensure_ascii=False)}\n\n"
 
-            assistant_text = "".join(full_reply)
-            assistant_id = str(uuid.uuid4())
-            done_at = datetime.now(timezone.utc).isoformat()
-            async with get_db() as db:
-                await db.execute(
-                    """
-                    INSERT INTO messages (id, conversation_id, role, content, citations, created_at)
-                    VALUES (?, ?, 'assistant', ?, ?, ?)
-                    """,
-                    (
-                        assistant_id,
-                        payload.conversation_id,
-                        assistant_text,
-                        json.dumps(citations, ensure_ascii=False),
-                        done_at,
-                    ),
-                )
-                await db.commit()
-
+            assistant_id = await save_assistant_reply("".join(full_reply))
             yield f"data: {json.dumps({'type': 'done', 'message_id': assistant_id}, ensure_ascii=False)}\n\n"
+        except asyncio.CancelledError:
+            if full_reply:
+                await save_assistant_reply("".join(full_reply))
+            logger.info("对话流被客户端中断: conv=%s", payload.conversation_id)
+            raise
         except Exception as exc:
+            logger.exception("对话生成失败: model=%s error=%s", model_row["model_id"], exc)
             yield f"data: {json.dumps({'type': 'error', 'message': str(exc)}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")

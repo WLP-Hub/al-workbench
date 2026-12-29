@@ -1,6 +1,7 @@
 import { create } from 'zustand';
-import { apiFetch } from '../api/client';
+import { apiFetch, setStoredToken } from '../api/client';
 import type {
+  AuthUser,
   CanvasArtifact,
   ChatMessage,
   Conversation,
@@ -8,11 +9,21 @@ import type {
   ModelConfig,
   NavTab,
   PromptTemplate,
+  ToastItem,
 } from '../types';
 
 interface AppState {
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
+
+  // Auth
+  authChecked: boolean;
+  authEnabled: boolean;
+  needsSetup: boolean;
+  currentUser: AuthUser | null;
+  checkAuthStatus: () => Promise<void>;
+  completeAuth: (user: AuthUser, token: string) => Promise<void>;
+  logout: () => Promise<void>;
 
   models: ModelConfig[];
   fetchModels: () => Promise<void>;
@@ -39,11 +50,66 @@ interface AppState {
 
   backendOnline: boolean;
   checkHealth: () => Promise<void>;
+
+  toasts: ToastItem[];
+  pushToast: (type: ToastItem['type'], message: string) => void;
+  dismissToast: (id: string) => void;
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
   activeTab: 'chat',
   setActiveTab: (tab) => set({ activeTab: tab }),
+
+  authChecked: false,
+  authEnabled: true,
+  needsSetup: false,
+  currentUser: null,
+  checkAuthStatus: async () => {
+    try {
+      const res = await apiFetch<{
+        auth_enabled: boolean;
+        needs_setup: boolean;
+        authenticated: boolean;
+        user: AuthUser | null;
+      }>('/api/auth/status');
+      set({
+        authChecked: true,
+        authEnabled: res.auth_enabled,
+        needsSetup: res.needs_setup,
+        currentUser: res.user,
+        backendOnline: true,
+      });
+    } catch {
+      set({ authChecked: true, backendOnline: false });
+    }
+  },
+  completeAuth: async (user, token) => {
+    setStoredToken(token);
+    set({ currentUser: user, needsSetup: false, authChecked: true });
+    await Promise.allSettled([
+      get().fetchModels(),
+      get().fetchConversations(),
+      get().fetchPrompts(),
+      get().fetchKnowledgeBases(),
+    ]);
+  },
+  logout: async () => {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore
+    }
+    setStoredToken('');
+    set({
+      currentUser: null,
+      models: [],
+      conversations: [],
+      activeConversationId: null,
+      messages: [],
+      prompts: [],
+      knowledgeBases: [],
+    });
+  },
 
   models: [],
   fetchModels: async () => {
@@ -93,6 +159,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         set({ activeConversationId: null, messages: [] });
       }
     }
+    get().pushToast('success', '对话已删除');
   },
 
   prompts: [],
@@ -125,4 +192,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ backendOnline: false });
     }
   },
+
+  toasts: [],
+  pushToast: (type, message) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    set((state) => ({ toasts: [...state.toasts.slice(-4), { id, type, message }] }));
+    setTimeout(() => {
+      get().dismissToast(id);
+    }, 3600);
+  },
+  dismissToast: (id) =>
+    set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) })),
 }));

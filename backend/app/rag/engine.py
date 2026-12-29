@@ -1,5 +1,4 @@
 import hashlib
-import math
 import re
 from pathlib import Path
 from typing import List, Tuple
@@ -13,7 +12,7 @@ EMBEDDING_DIM = 384
 
 def extract_text_from_file(file_path: Path) -> str:
     suffix = file_path.suffix.lower()
-    if suffix in (".txt", ".md", ".csv", ".json", ".py", ".ts", ".tsx", ".js", ".html"):
+    if suffix in (".txt", ".md", ".csv", ".json", ".py", ".ts", ".tsx", ".js", ".html", ".yaml", ".yml", ".toml", ".sh"):
         return file_path.read_text(encoding="utf-8", errors="ignore")
     if suffix == ".pdf":
         reader = PdfReader(str(file_path))
@@ -53,7 +52,6 @@ def compute_local_embedding(text: str, dim: int = EMBEDDING_DIM) -> List[float]:
     if not normalized:
         return vec.tolist()
 
-    # English/number words + Chinese character unigrams & bigrams
     tokens: List[str] = re.findall(r"[a-z0-9_]+", normalized)
     cjk_chars = re.findall(r"[\u4e00-\u9fff]", normalized)
     tokens.extend(cjk_chars)
@@ -75,36 +73,40 @@ def compute_local_embedding(text: str, dim: int = EMBEDDING_DIM) -> List[float]:
     return vec.tolist()
 
 
-def cosine_similarity(a: List[float], b: List[float]) -> float:
-    va = np.array(a, dtype=np.float32)
-    vb = np.array(b, dtype=np.float32)
-    denom = float(np.linalg.norm(va) * np.linalg.norm(vb))
-    if denom == 0.0 or math.isnan(denom):
-        return 0.0
-    return float(np.dot(va, vb) / denom)
-
-
 def rank_chunks(
     query: str,
-    candidates: List[Tuple[str, str, str, str]],
+    candidates: List[Tuple[str, str, str, str, List[float]]],
     top_k: int = 4,
 ) -> List[dict]:
     """
-    candidates: list of (chunk_id, doc_id, filename, content, embedding_json_list)
+    Vectorized batch cosine similarity ranking using NumPy matrix multiplication.
+    candidates: list of (chunk_id, doc_id, filename, content, embedding_list)
     """
-    q_vec = compute_local_embedding(query)
-    scored = []
-    for item in candidates:
-        chunk_id, doc_id, filename, content, emb = item
-        score = cosine_similarity(q_vec, emb)
-        scored.append(
-            {
-                "chunk_id": chunk_id,
-                "doc_id": doc_id,
-                "filename": filename,
-                "content": content,
-                "score": round(score, 4),
-            }
-        )
-    scored.sort(key=lambda x: x["score"], reverse=True)
-    return scored[:top_k]
+    if not candidates:
+        return []
+
+    q_vec = np.array(compute_local_embedding(query), dtype=np.float32)
+    q_norm = float(np.linalg.norm(q_vec))
+    if q_norm == 0.0:
+        return []
+
+    matrix = np.array([item[4] for item in candidates], dtype=np.float32)
+    norms = np.linalg.norm(matrix, axis=1) * q_norm
+    scores = np.divide(
+        matrix @ q_vec,
+        norms,
+        out=np.zeros(len(candidates), dtype=np.float32),
+        where=norms > 0,
+    )
+
+    top_indices = np.argsort(scores)[::-1][:top_k]
+    return [
+        {
+            "chunk_id": candidates[i][0],
+            "doc_id": candidates[i][1],
+            "filename": candidates[i][2],
+            "content": candidates[i][3],
+            "score": round(float(scores[i]), 4),
+        }
+        for i in top_indices
+    ]

@@ -3,12 +3,14 @@ import uuid
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from app.api.rag import search_kb_chunks
 from app.core.database import get_db
+from app.core.logging_system import record_audit_log
+from app.core.security import CurrentUser, get_client_ip, get_current_user
 from app.providers import create_provider
 from app.providers.base import ChatMessage, ModelRuntimeConfig
 
@@ -35,6 +37,33 @@ class WorkflowRunRequest(BaseModel):
     edges: Optional[List[Dict[str, Any]]] = None
 
 
+def _topo_sort(nodes: List[dict], edges: List[dict]) -> List[dict]:
+    """Topological sort with cycle detection."""
+    node_map = {n["id"]: n for n in nodes}
+    indegree = {n["id"]: 0 for n in nodes}
+    adj = defaultdict(list)
+    for e in edges:
+        src, tgt = e.get("source"), e.get("target")
+        if src in node_map and tgt in node_map:
+            adj[src].append(tgt)
+            indegree[tgt] += 1
+
+    queue = deque([nid for nid, deg in indegree.items() if deg == 0])
+    ordered = []
+    while queue:
+        curr = queue.popleft()
+        ordered.append(node_map[curr])
+        for nxt in adj[curr]:
+            indegree[nxt] -= 1
+            if indegree[nxt] == 0:
+                queue.append(nxt)
+
+    if len(ordered) != len(node_map):
+        cycle_nodes = [nid for nid, deg in indegree.items() if deg > 0]
+        raise ValueError(f"工作流存在循环依赖，无法执行（涉及节点: {', '.join(cycle_nodes)}）")
+    return ordered
+
+
 @router.get("")
 async def list_workflows():
     async with get_db() as db:
@@ -50,7 +79,11 @@ async def list_workflows():
 
 
 @router.post("")
-async def create_workflow(payload: WorkflowCreate):
+async def create_workflow(
+    payload: WorkflowCreate,
+    request: Request,
+    user: CurrentUser = Depends(get_current_user),
+):
     wid = str(uuid.uuid4())
     now = datetime.now(timezone.utc).isoformat()
     async with get_db() as db:
@@ -70,17 +103,33 @@ async def create_workflow(payload: WorkflowCreate):
             ),
         )
         await db.commit()
+    await record_audit_log(
+        action="workflow.create",
+        resource_type="workflow",
+        resource_id=wid,
+        summary=f"创建工作流: {payload.name}",
+        user_id=user.id,
+        username=user.username,
+        ip=get_client_ip(request),
+    )
     return {"id": wid, "name": payload.name}
 
 
 @router.put("/{workflow_id}")
-async def update_workflow(workflow_id: str, payload: WorkflowUpdate):
+async def update_workflow(
+    workflow_id: str,
+    payload: WorkflowUpdate,
+    request: Request,
+    user: CurrentUser = Depends(get_current_user),
+):
     async with get_db() as db:
         cursor = await db.execute("SELECT id FROM workflows WHERE id = ?", (workflow_id,))
         if not await cursor.fetchone():
             raise HTTPException(status_code=404, detail="Workflow not found")
 
         updates = payload.model_dump(exclude_unset=True)
+        allowed_fields = {"name", "description", "nodes", "edges"}
+        updates = {k: v for k, v in updates.items() if k in allowed_fields}
         if "nodes" in updates:
             updates["nodes"] = json.dumps(updates["nodes"], ensure_ascii=False)
         if "edges" in updates:
@@ -91,41 +140,46 @@ async def update_workflow(workflow_id: str, payload: WorkflowUpdate):
         values = list(updates.values()) + [workflow_id]
         await db.execute(f"UPDATE workflows SET {set_clause} WHERE id = ?", values)
         await db.commit()
+    await record_audit_log(
+        action="workflow.update",
+        resource_type="workflow",
+        resource_id=workflow_id,
+        summary=f"更新工作流: {workflow_id}",
+        user_id=user.id,
+        username=user.username,
+        ip=get_client_ip(request),
+    )
     return {"id": workflow_id, "status": "updated"}
 
 
 @router.delete("/{workflow_id}")
-async def delete_workflow(workflow_id: str):
+async def delete_workflow(
+    workflow_id: str,
+    request: Request,
+    user: CurrentUser = Depends(get_current_user),
+):
     async with get_db() as db:
         await db.execute("DELETE FROM workflows WHERE id = ?", (workflow_id,))
         await db.commit()
+    await record_audit_log(
+        action="workflow.delete",
+        resource_type="workflow",
+        resource_id=workflow_id,
+        summary=f"删除工作流: {workflow_id}",
+        user_id=user.id,
+        username=user.username,
+        ip=get_client_ip(request),
+    )
     return {"id": workflow_id, "status": "deleted"}
 
 
-def _topo_sort(nodes: List[dict], edges: List[dict]) -> List[dict]:
-    node_map = {n["id"]: n for n in nodes}
-    indegree = {n["id"]: 0 for n in nodes}
-    adj = defaultdict(list)
-    for e in edges:
-        src, tgt = e.get("source"), e.get("target")
-        if src in node_map and tgt in node_map:
-            adj[src].append(tgt)
-            indegree[tgt] += 1
-
-    queue = deque([nid for nid, deg in indegree.items() if deg == 0])
-    ordered = []
-    while queue:
-        curr = queue.popleft()
-        ordered.append(node_map[curr])
-        for nxt in adj[curr]:
-            indegree[nxt] -= 1
-            if indegree[nxt] == 0:
-                queue.append(nxt)
-    return ordered
-
-
 @router.post("/{workflow_id}/run")
-async def run_workflow(workflow_id: str, payload: WorkflowRunRequest):
+async def run_workflow(
+    workflow_id: str,
+    payload: WorkflowRunRequest,
+    request: Request,
+    user: CurrentUser = Depends(get_current_user),
+):
     nodes = payload.nodes
     edges = payload.edges
     if nodes is None or edges is None:
@@ -137,11 +191,25 @@ async def run_workflow(workflow_id: str, payload: WorkflowRunRequest):
             nodes = json.loads(row["nodes"] or "[]")
             edges = json.loads(row["edges"] or "[]")
 
-    ordered_nodes = _topo_sort(nodes, edges)
+    try:
+        ordered_nodes = _topo_sort(nodes, edges)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     incoming_map = defaultdict(list)
     for e in edges:
         if e.get("source") and e.get("target"):
             incoming_map[e["target"]].append(e["source"])
+
+    await record_audit_log(
+        action="workflow.run",
+        resource_type="workflow",
+        resource_id=workflow_id,
+        summary=f"运行工作流 ({len(ordered_nodes)} 节点)",
+        user_id=user.id,
+        username=user.username,
+        ip=get_client_ip(request),
+    )
 
     async def event_stream():
         outputs: Dict[str, str] = {}
@@ -205,6 +273,7 @@ async def run_workflow(workflow_id: str, payload: WorkflowRunRequest):
                         system_prompt=data.get("systemPrompt") or None,
                     ):
                         chunks.append(delta)
+                        yield f"data: {json.dumps({'type': 'node_delta', 'node_id': nid, 'content': delta}, ensure_ascii=False)}\n\n"
                     result = "".join(chunks)
                 elif ntype == "condition":
                     keyword = data.get("keyword", "")

@@ -49,7 +49,7 @@ const INITIAL_EDGES: Edge[] = [
 ];
 
 export const WorkflowView: React.FC = () => {
-  const { models, knowledgeBases } = useAppStore();
+  const { models, knowledgeBases, pushToast } = useAppStore();
 
   const [workflows, setWorkflows] = useState<WorkflowItem[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -162,17 +162,26 @@ export const WorkflowView: React.FC = () => {
         (evt) => {
           if (evt.type === 'node_start') {
             setActiveNodeId(String(evt.node_id));
+          } else if (evt.type === 'node_delta') {
+            const nid = String(evt.node_id);
+            const delta = String(evt.content ?? '');
+            setNodeLogs((prev) => ({ ...prev, [nid]: (prev[nid] ?? '') + delta }));
           } else if (evt.type === 'node_done') {
             const nid = String(evt.node_id);
             setNodeLogs((prev) => ({ ...prev, [nid]: String(evt.output ?? '') }));
           } else if (evt.type === 'node_error') {
             const nid = String(evt.node_id);
-            setNodeLogs((prev) => ({ ...prev, [nid]: `错误: ${String(evt.error ?? '')}` }));
+            const errMsg = String(evt.error ?? '');
+            setNodeLogs((prev) => ({ ...prev, [nid]: `错误: ${errMsg}` }));
+            pushToast('error', `节点执行失败: ${errMsg}`);
           } else if (evt.type === 'workflow_done') {
             setActiveNodeId(null);
+            pushToast('success', '工作流执行完成');
           }
         },
       );
+    } catch (err) {
+      pushToast('error', `工作流运行失败: ${(err as Error).message}`);
     } finally {
       setRunning(false);
       setActiveNodeId(null);

@@ -1,11 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import mermaid from 'mermaid';
 import { Code2, Download, Eye, Save, X } from 'lucide-react';
 import { apiFetch } from '../../api/client';
 import { MarkdownRenderer } from '../../components/MarkdownRenderer';
 import { useAppStore } from '../../stores/useAppStore';
-
-mermaid.initialize({ startOnLoad: false, theme: 'dark' });
 
 export const CanvasPanel: React.FC = () => {
   const {
@@ -14,28 +11,53 @@ export const CanvasPanel: React.FC = () => {
     closeCanvas,
     updateActiveArtifactContent,
     activeConversationId,
+    pushToast,
   } = useAppStore();
 
   const [mode, setMode] = useState<'preview' | 'code'>('preview');
   const [saving, setSaving] = useState(false);
-  const [saveTip, setSaveTip] = useState('');
-  const mermaidRef = useRef<HTMLDivElement>(null);
+  const [mermaidSvg, setMermaidSvg] = useState('');
+  const [mermaidError, setMermaidError] = useState('');
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!canvasOpen || !activeArtifact || mode !== 'preview') return;
-    if (activeArtifact.artifact_type === 'mermaid' && mermaidRef.current) {
-      const id = `mermaid-${Date.now()}`;
-      mermaid
-        .render(id, activeArtifact.content)
-        .then(({ svg }) => {
-          if (mermaidRef.current) mermaidRef.current.innerHTML = svg;
-        })
-        .catch((err) => {
-          if (mermaidRef.current) {
-            mermaidRef.current.innerHTML = `<pre class="text-rose-400 text-xs">${String(err)}</pre>`;
-          }
-        });
+    if (activeArtifact.artifact_type !== 'mermaid') {
+      setMermaidSvg('');
+      setMermaidError('');
+      return;
     }
+
+    let cancelled = false;
+    const id = `mermaid-${Date.now()}`;
+    setMermaidError('');
+
+    import('mermaid')
+      .then(async (mod) => {
+        const mermaid = mod.default;
+        mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'strict' });
+        const { svg } = await mermaid.render(id, activeArtifact.content);
+        if (!cancelled && mountedRef.current) {
+          setMermaidSvg(svg);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled && mountedRef.current) {
+          setMermaidSvg('');
+          setMermaidError(String(err));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [canvasOpen, activeArtifact, mode]);
 
   if (!canvasOpen || !activeArtifact) return null;
@@ -59,8 +81,9 @@ export const CanvasPanel: React.FC = () => {
           content: activeArtifact.content,
         }),
       });
-      setSaveTip(`已保存 v${res.version}`);
-      setTimeout(() => setSaveTip(''), 2000);
+      pushToast('success', `作品已保存为 v${res.version}`);
+    } catch (err) {
+      pushToast('error', `保存失败: ${(err as Error).message}`);
     } finally {
       setSaving(false);
     }
@@ -83,9 +106,12 @@ export const CanvasPanel: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
+  const svgSrcDoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:16px;background:#020617;display:flex;align-items:center;justify-content:center;min-height:100vh;box-sizing:border-box;}svg{max-width:100%;height:auto;}</style></head><body>${activeArtifact.content}</body></html>`;
+  const mermaidSrcDoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:16px;background:#020617;display:flex;align-items:center;justify-content:center;min-height:100vh;box-sizing:border-box;color:#e2e8f0;}svg{max-width:100%;height:auto;}</style></head><body>${mermaidSvg}</body></html>`;
+
   return (
-    <aside className="w-[460px] xl:w-[540px] border-l border-slate-800 bg-slate-900/70 flex flex-col h-full shrink-0">
-      <div className="h-12 px-4 border-b border-slate-800 flex items-center justify-between gap-2">
+    <aside className="w-[460px] xl:w-[540px] border-l border-white/[0.08] glass-panel flex flex-col h-full shrink-0">
+      <div className="h-12 px-4 border-b border-white/[0.07] flex items-center justify-between gap-2">
         <div className="min-w-0">
           <h3 className="text-sm font-medium text-slate-100 truncate">{activeArtifact.title}</h3>
           <p className="text-[11px] text-slate-400 font-mono">
@@ -145,12 +171,6 @@ export const CanvasPanel: React.FC = () => {
         </div>
       </div>
 
-      {saveTip && (
-        <div className="px-4 py-1 bg-emerald-500/15 text-emerald-300 text-xs border-b border-emerald-500/20">
-          {saveTip}
-        </div>
-      )}
-
       <div className="flex-1 overflow-auto p-4">
         {mode === 'code' || !canVisualPreview ? (
           <textarea
@@ -167,15 +187,25 @@ export const CanvasPanel: React.FC = () => {
             className="w-full h-full min-h-[450px] bg-white rounded-lg border border-slate-700"
           />
         ) : activeArtifact.artifact_type === 'svg' ? (
-          <div
-            className="w-full flex items-center justify-center bg-slate-950 p-4 rounded-lg border border-slate-800"
-            dangerouslySetInnerHTML={{ __html: activeArtifact.content }}
+          <iframe
+            title={activeArtifact.title}
+            sandbox=""
+            srcDoc={svgSrcDoc}
+            className="w-full h-full min-h-[400px] bg-slate-950 rounded-lg border border-slate-800"
           />
         ) : activeArtifact.artifact_type === 'mermaid' ? (
-          <div
-            ref={mermaidRef}
-            className="w-full flex items-center justify-center bg-slate-950 p-4 rounded-lg border border-slate-800 overflow-auto"
-          />
+          mermaidError ? (
+            <pre className="p-4 rounded-lg bg-rose-950/40 border border-rose-500/30 text-rose-300 text-xs whitespace-pre-wrap">
+              {mermaidError}
+            </pre>
+          ) : (
+            <iframe
+              title={activeArtifact.title}
+              sandbox=""
+              srcDoc={mermaidSrcDoc}
+              className="w-full h-full min-h-[400px] bg-slate-950 rounded-lg border border-slate-800"
+            />
+          )
         ) : (
           <div className="bg-slate-950 p-4 rounded-lg border border-slate-800">
             <MarkdownRenderer content={activeArtifact.content} />
@@ -185,3 +215,5 @@ export const CanvasPanel: React.FC = () => {
     </aside>
   );
 };
+
+export default CanvasPanel;
