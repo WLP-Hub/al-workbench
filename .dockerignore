@@ -1,0 +1,29 @@
+# Git & IDE
+.git
+.gitignore
+.vscode
+.idea
+
+# Python
+backend/.venv
+**/__pycache__
+*.py[cod]
+backend/data
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Node / Frontend
+frontend/node_modules
+frontend/dist
+
+# Rust / Tauri (Linux Docker 部署无需构建桌面端)
+src-tauri
+
+# Secrets
+.env
+.env.local
+
+# Docs / Scripts
+start-dev.ps1
