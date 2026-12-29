@@ -59,9 +59,10 @@ def run_smoke_tests():
         assert len(models) == 1 and models[0]["api_key_masked"] == "sk-1****cdef"
         assert client.delete(f"/api/models/{m['id']}", headers=headers).status_code == 200
 
-        # Prompts
+        # Prompts & optimizer history
         prompts = client.get("/api/prompts", headers=headers).json()
         assert len(prompts) >= 3
+        assert client.get("/api/prompts/optimizations", headers=headers).status_code == 200
 
         # RAG: create KB -> upload -> search -> delete document -> physical file cleaned
         kb = client.post("/api/kb", headers=headers, json={"name": "test_kb", "description": "smoke"}).json()

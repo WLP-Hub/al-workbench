@@ -209,6 +209,19 @@ CREATE TABLE IF NOT EXISTS notes_todos (
     updated_at TEXT NOT NULL
 );
 
+-- Prompt 优化历史（Prompt Optimizer）
+CREATE TABLE IF NOT EXISTS prompt_optimizations (
+    id TEXT PRIMARY KEY,
+    prompt_type TEXT NOT NULL DEFAULT 'system', -- 'system' | 'user'
+    strategy TEXT NOT NULL DEFAULT 'structured', -- 'structured' | 'analytical' | 'concise' | 'cot'
+    original_prompt TEXT NOT NULL,
+    optimized_prompt TEXT NOT NULL,
+    iterate_note TEXT DEFAULT '',
+    model_name TEXT DEFAULT '',
+    parent_id TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 -- 索引优化
 CREATE INDEX IF NOT EXISTS idx_messages_conv_created ON messages(conversation_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at DESC);
@@ -223,6 +236,7 @@ CREATE INDEX IF NOT EXISTS idx_system_logs_created ON system_logs(created_at DES
 CREATE INDEX IF NOT EXISTS idx_system_logs_level ON system_logs(level);
 CREATE INDEX IF NOT EXISTS idx_team_runs_created ON team_runs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_todos_updated ON notes_todos(is_pinned DESC, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_prompt_opt_created ON prompt_optimizations(created_at DESC);
 """
 
 
