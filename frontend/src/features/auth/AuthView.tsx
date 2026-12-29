@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Cpu, Lock, ShieldCheck, User } from 'lucide-react';
+import { Lock, ShieldCheck, User } from 'lucide-react';
 import { apiFetch } from '../../api/client';
+import { BrandLogo } from '../../components/BrandLogo';
 import { useAppStore } from '../../stores/useAppStore';
 import type { AuthUser } from '../../types';
 
@@ -44,11 +45,12 @@ export const AuthView: React.FC = () => {
   return (
     <div className="h-screen w-screen app-ambient-bg flex items-center justify-center p-4 text-slate-100">
       <div className="w-full max-w-md glass-card rounded-2xl p-7 space-y-6">
-        <div className="flex flex-col items-center text-center space-y-2">
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-blue-500 via-indigo-500 to-violet-600 flex items-center justify-center shadow-lg shadow-indigo-500/30 ring-1 ring-white/20">
-            <Cpu className="w-7 h-7 text-white" />
+        <div className="flex flex-col items-center text-center space-y-2.5">
+          <div className="w-16 h-16 rounded-2xl bg-slate-950/80 border border-white/[0.1] flex items-center justify-center shadow-lg shadow-sky-500/20">
+            <BrandLogo variant="mark" size={44} animated />
           </div>
-          <h1 className="text-xl font-semibold tracking-tight">AL 工作台</h1>
+          <BrandLogo variant="lockup" size={24} className="mt-0.5" />
+          <h1 className="sr-only">AURA NODE · AL 工作台</h1>
           <p className="text-xs text-slate-400">
             {needsSetup
               ? '首次启动，请创建系统管理员账号以保护您的数据与模型密钥'

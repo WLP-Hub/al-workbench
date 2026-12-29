@@ -2,7 +2,6 @@ import React, { Suspense, useEffect } from 'react';
 import {
   Activity,
   BookOpen,
-  Cpu,
   FolderGit2,
   Home,
   Loader2,
@@ -16,6 +15,7 @@ import {
   Workflow,
 } from 'lucide-react';
 import { setUnauthorizedHandler } from './api/client';
+import { BrandLogo } from './components/BrandLogo';
 import { ToastContainer } from './components/ToastContainer';
 import { AuthView } from './features/auth/AuthView';
 import { ChatView } from './features/chat/ChatView';
@@ -143,9 +143,12 @@ export function App() {
 
   if (!authChecked) {
     return (
-      <div className="h-screen w-screen app-ambient-bg flex items-center justify-center text-slate-300 text-sm gap-2">
-        <Loader2 className="w-5 h-5 animate-spin text-blue-400" />
-        <span>正在连接 AL 工作台引擎...</span>
+      <div className="h-screen w-screen app-ambient-bg flex flex-col items-center justify-center text-slate-300 text-sm gap-4">
+        <BrandLogo variant="lockup" size={44} animated />
+        <div className="flex items-center gap-2 text-xs text-slate-400">
+          <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+          <span>正在连接 AL 工作台引擎...</span>
+        </div>
       </div>
     );
   }
@@ -173,10 +176,10 @@ export function App() {
           <button
             type="button"
             onClick={() => setActiveTab('dashboard')}
-            className="w-10 h-10 rounded-2xl bg-gradient-to-br from-blue-500 via-indigo-500 to-violet-600 flex items-center justify-center shadow-lg shadow-indigo-500/25 ring-1 ring-white/20 hover:scale-105 transition-transform"
-            title="AL 个人工作台"
+            className="w-11 h-11 rounded-2xl bg-slate-950/75 border border-white/[0.1] flex items-center justify-center shadow-lg shadow-sky-500/15 hover:border-sky-400/40 hover:scale-105 transition-all"
+            title="AURA NODE · AL 个人工作台"
           >
-            <Cpu className="w-5 h-5 text-white" />
+            <BrandLogo variant="mark" size={28} />
           </button>
 
           <div className="flex flex-col gap-1 w-full px-1.5">
