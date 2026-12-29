@@ -1,0 +1,21 @@
+﻿# Python
+backend/.venv/
+backend/__pycache__/
+**/__pycache__/
+*.py[cod]
+backend/data/
+*.db
+*.db-wal
+*.db-shm
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+*.log
+
+# Rust / Tauri
+src-tauri/target/
+
+# Env / Secrets
+.env
+.env.local
